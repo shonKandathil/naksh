@@ -1,2 +1,1 @@
-# naksh
-ergrh
+# naksha

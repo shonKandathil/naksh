@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Naksha — Bengaluru Bus Route Finder</title>
+  <link rel="stylesheet" href="https://unpkg.com" />
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; display: flex; height: 100vh; background: #f8fafc; color: #0f172a; }
+    #sidebar { width: 380px; padding: 20px; background: #fff; border-right: 1px solid #e2e8f0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+    h1 { margin: 0; font-size: 1.4rem; color: #1d4ed8; }
+    p.sub { margin: 0; font-size: 0.85rem; color: #64748b; }
+    label { font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 4px; }
+    input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.95rem; }
+    .modes { display: flex; gap: 8px; }
+    .mode-btn { flex: 1; padding: 10px; border: 1px solid #cbd5e1; background: #f1f5f9; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    .mode-btn.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+    #find-btn { padding: 12px; background: #16a34a; color: #fff; border: none; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer; }
+    #find-btn:hover { background: #15803d; }
+    .card { padding: 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
+    .leg { margin-top: 8px; padding: 10px; background: #fff; border-left: 4px solid #1d4ed8; border-radius: 6px; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
+    .badge { display: inline-block; background: #dbeafe; color: #1e40af; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 0.8rem; }
+    #error { color: #dc2626; font-size: 0.9rem; font-weight: 500; }
+    #map { flex: 1; height: 100%; }
+    @media (max-width: 768px) { body { flex-direction: column; } #sidebar { width: 100%; height: 50vh; } #map { height: 50vh; } }
+  </style>
+</head>
+<body>
+  <div id="sidebar">
+    <div>
+      <h1>Naksha BMTC Finder</h1>
+      <p class="sub">Bengaluru Bus Route &amp; Fare Explorer</p>
+    </div>
+
+    <div>
+      <label for="source">Start Stop</label>
+      <input id="source" list="stops-list" placeholder="Type stop name (e.g., Majestic)..." autocomplete="off" />
+    </div>
+
+    <div>
+      <label for="dest">Destination Stop</label>
+      <input id="dest" list="stops-list" placeholder="Type destination stop..." autocomplete="off" />
+    </div>
+
+    <datalist id="stops-list"></datalist>
+
+    <div>
+      <label>Optimize Route For</label>
+      <div class="modes">
+        <button type="button" class="mode-btn active" data-mode="distance">Shortest Distance</button>
+        <button type="button" class="mode-btn" data-mode="cost">Cheapest Cost</button>
+      </div>
+    </div>
+
+    <button id="find-btn">Find Best Route</button>
+    <div id="error"></div>
+    <div id="result"></div>
+  </div>
+
+  <div id="map"></div>
+
+  <script src="https://unpkg.com"></script>
+  <script>
+    // Automatically uses localhost in VS Code, and your Render URL once hosted online
+    const API_BASE = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+      ? "http://127.0.0.1:8000"
+      : "https://onrender.com";
+
+    let selectedMode = "distance";
+    const map = L.map("map").setView([12.9716, 77.5946], 12);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+    let routeLayer = L.layerGroup().addTo(map);
+
+    // Load stops into autocomplete dropdown
+    fetch(`${API_BASE}/stops`)
+      .then(r => r.json())
+      .then(stops => {
+        const list = document.getElementById("stops-list");
+        stops.forEach(s => {
+          const opt = document.createElement("option");
+          opt.value = s.name;
+          list.appendChild(opt);
+        });
+      })
+      .catch(() => {
+        document.getElementById("error").textContent = "Backend not reachable. Start uvicorn or check Render URL.";
+      });
+
+    // Mode toggle buttons
+    document.querySelectorAll(".mode-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".mode-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        selectedMode = btn.dataset.mode;
+      });
+    });
+
+    // Find route click handler
+    document.getElementById("find-btn").addEventListener("click", async () => {
+      const source = document.getElementById("source").value.trim();
+      const dest = document.getElementById("dest").value.trim();
+      const errEl = document.getElementById("error");
+      const resEl = document.getElementById("result");
+      errEl.textContent = "";
+      resEl.innerHTML = "Searching...";
+      routeLayer.clearLayers();
+
+      if (!source || !dest) {
+        errEl.textContent = "Please enter both start and destination stops.";
+        resEl.innerHTML = "";
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/route?source=${encodeURIComponent(source)}&dest=${encodeURIComponent(dest)}&mode=${selectedMode}`);
+        const data = await res.json();
+        if (!res.ok) {
+          errEl.textContent = data.error || "Route not found.";
+          resEl.innerHTML = "";
+          return;
+        }
+
+        const colors = ["#1d4ed8", "#16a34a", "#d97706", "#9333ea"];
+        const allLatLngs = [];
+
+        let legsHtml = data.legs.map((leg, idx) => {
+          const color = colors[idx % colors.length];
+          const pts = leg.stops.filter(s => s.lat && s.lon).map(s => [s.lat, s.lon]);
+          if (pts.length > 0) {
+            L.polyline(pts, { color, weight: 5 }).addTo(routeLayer);
+            leg.stops.forEach(s => {
+              if (s.lat && s.lon) {
+                L.circleMarker([s.lat, s.lon], { radius: 6, color, fillOpacity: 0.9 })
+                  .bindPopup(`<b>${s.name}</b><br>Bus: ${leg.route}`)
+                  .addTo(routeLayer);
+                allLatLngs.push([s.lat, s.lon]);
+              }
+            });
+          }
+          return `
+            <div class="leg" style="border-left-color:${color}">
+              <span class="badge">Bus ${leg.route}</span>
+              <strong>${leg.distance_km} km</strong> (${leg.stops.length - 1} stops)<br/>
+              <small>${leg.stops[0].name} &rarr; ${leg.stops[leg.stops.length - 1].name}</small>
+            </div>`;
+        }).join("");
+
+        if (allLatLngs.length > 0) {
+          map.fitBounds(allLatLngs, { padding: [40, 40] });
+        }
+
+        resEl.innerHTML = `
+          <div class="card">
+            <div><strong>Total Distance:</strong> ${data.total_distance_km} km</div>
+            <div><strong>Transfers:</strong> ${data.transfers} (${data.num_stops} stops)</div>
+            ${legsHtml}
+          </div>`;
+      } catch (e) {
+        errEl.textContent = "Failed to fetch route from backend.";
+        resEl.innerHTML = "";
+      }
+    });
+  </script>
+</body>
+</html>
